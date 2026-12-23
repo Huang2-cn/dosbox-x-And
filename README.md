@@ -34,6 +34,9 @@ DOSBox-X 原版是面向 Windows / Linux / macOS 桌面的 DOS 模拟器，没�
 
 `dosbox-x-android-v1.0-universal.apk`（arm64-v8a + x86_64，debug 签名，可直接安装）。
 
+- GitHub Releases：<https://github.com/Huang2-cn/dosbox-x-And/releases/download/v1.0/dosbox-x-android-v1.0-universal.apk>
+- GitHub 访问慢的话用这个：<https://down.huang2.cn/File/DOSBOX/dosbox-x-android-v1.0-universal.apk>
+
 ## 说明
 
 - 基于上游 DOSBox-X 2026.12.01（`8e9775071`），上游原始 README 见 [README.upstream.md](README.upstream.md)

@@ -34,6 +34,9 @@ Stock DOSBox-X is a DOS emulator for Windows / Linux / macOS desktops and has no
 
 `dosbox-x-android-v1.0-universal.apk` (arm64-v8a + x86_64, debug-signed, installs directly).
 
+- GitHub Releases: <https://github.com/Huang2-cn/dosbox-x-And/releases/download/v1.0/dosbox-x-android-v1.0-universal.apk>
+- If GitHub is slow for you, use this mirror: <https://down.huang2.cn/File/DOSBOX/dosbox-x-android-v1.0-universal.apk>
+
 ## Notes
 
 - Based on upstream DOSBox-X 2026.12.01 (`8e9775071`); the original README is kept as [README.upstream.md](README.upstream.md)
