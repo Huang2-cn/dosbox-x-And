@@ -215,6 +215,10 @@ std::string GetAboutMsg(uint8_t* len) {
     return retv;
 }
 
+#if defined(__ANDROID__)
+extern "C" void DBX_Android_RestartApp(const char *args);
+#endif
+
 void RebootConfig(std::string filename, bool confirm=false) {
     std::string exepath=GetDOSBoxXPath(true), para="-conf \""+filename+"\"";
     if ((!confirm||CheckQuit())&&exepath.size()) {
@@ -224,6 +228,8 @@ void RebootConfig(std::string filename, bool confirm=false) {
         char LoadError[CCHMAXPATH] = {0};
         RESULTCODES result;
         DosExecPgm(LoadError, sizeof(LoadError), EXEC_ASYNC, (PSZ)para.c_str(), NULL, &result, (PSZ)exepath.c_str());
+#elif defined(__ANDROID__)
+        DBX_Android_RestartApp(para.c_str());
 #else
         system((exepath+" "+para+ " &").c_str());
 #endif
@@ -246,6 +252,8 @@ void RebootLanguage(std::string filename, bool confirm=false) {
         char LoadError[CCHMAXPATH] = {0};
         RESULTCODES result;
         DosExecPgm(LoadError, sizeof(LoadError), EXEC_ASYNC, (PSZ)para.c_str(), NULL, &result, (PSZ)exepath.c_str());
+#elif defined(__ANDROID__)
+        DBX_Android_RestartApp(para.c_str());
 #else
         system((exepath+" "+para+ " &").c_str());
 #endif

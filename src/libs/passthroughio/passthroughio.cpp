@@ -478,6 +478,9 @@ bool initPassthroughIO(void) {
 }
 
 bool dropPrivileges(void) {
+#if defined(__ANDROID__)
+	return true; /* no setuid/setgid for apps: seccomp kills the process */
+#else
 	regainPrivileges();                         // The saved UID and GID must be changed too.
 
 	gid_t gid = getgid();
@@ -490,10 +493,14 @@ bool dropPrivileges(void) {
 		LOG_MSG("Error: Could not set UID to %u.", uid);
 		return false;
 	}
+#endif
 	return true;
 }
 
 bool dropPrivilegesTemp(void) {
+#if defined(__ANDROID__)
+	return false; /* no setresgid/setresuid for apps: seccomp kills the process */
+#else
 	gid_t gid = getgid();
 	if(setegid(gid) == -1) {
 		LOG_MSG("Error: Could not set effective GID to %u.", gid);
@@ -504,14 +511,19 @@ bool dropPrivilegesTemp(void) {
 		LOG_MSG("Error: Could not set effective UID to %u.", uid);
 		return false;
 	}
+#endif
 	return true;
 }
 
 bool regainPrivileges(void) {
+#if defined(__ANDROID__)
+	return false;
+#else
 	if(seteuid((uid_t)0) == -1) {
 //		LOG_MSG("Error: Could not set effective UID to 0.");
 		return false;
 	}
 	return true;
+#endif
 }
 #endif

@@ -261,4 +261,22 @@ typedef struct {
 BOOL CALLBACK EnumDispProc(HMONITOR hMon, HDC dcMon, RECT* pRcMon, LPARAM lParam);
 #endif
 
+/* ---- Android video bridge (android_video.cpp) ---------------------------- */
+#if defined(__ANDROID__) && defined(C_SDL2)
+#define DBX_ANDROID_FORCE_OPENGL 1
+extern "C" {
+SDL_Surface *DBX_Android_GetWindowSurface(SDL_Window *win);
+int DBX_Android_UpdateWindowSurface(SDL_Window *win);
+int DBX_Android_UpdateWindowSurfaceRects(SDL_Window *win, const SDL_Rect *rects, int numrects);
+void DBX_Android_DestroyWindow(SDL_Window *win);
+}
+#define SDL_GetWindowSurface             DBX_Android_GetWindowSurface
+#define SDL_UpdateWindowSurface          DBX_Android_UpdateWindowSurface
+#define SDL_UpdateWindowSurfaceRects     DBX_Android_UpdateWindowSurfaceRects
+#define SDL_DestroyWindow                DBX_Android_DestroyWindow
+#else
+#define DBX_ANDROID_FORCE_OPENGL 0
+#endif
+/* ------------------------------------------------------------------------ */
+
 #endif /*DOSBOX_SDLMAIN_H*/

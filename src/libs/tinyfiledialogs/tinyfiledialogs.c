@@ -2896,6 +2896,9 @@ int tinyfd_messageBox(
 		char const * aIconType, /* "info" "warning" "error" "question" */
 		int aDefaultButton) /* 0 for cancel/no , 1 for ok/yes , 2 for no in yesnocancel */
 {
+#if defined(__ANDROID__)
+    return DBX_Android_TinyFd_MessageBox(aTitle, aMessage, aDialogType, aIconType, aDefaultButton);
+#endif
 		char lChar;
 		UINT lOriginalCP = 0;
 		UINT lOriginalOutputCP = 0;
@@ -3015,6 +3018,9 @@ int tinyfd_notifyPopup(
 		char const * aMessage , /* NULL or "" may contain \n \t */
 		char const * aIconType ) /* "info" "warning" "error" */
 {
+#if defined(__ANDROID__)
+    return DBX_Android_TinyFd_NotifyPopup(aTitle, aMessage, aIconType);
+#endif
 		if (tfd_quoteDetected(aTitle)) return tinyfd_notifyPopup("INVALID TITLE WITH QUOTES", aMessage, aIconType);
 		if (tfd_quoteDetected(aMessage)) return tinyfd_notifyPopup(aTitle, "INVALID MESSAGE WITH QUOTES", aIconType);
 
@@ -3037,6 +3043,9 @@ char * tinyfd_inputBox(
 		char const * aMessage , /* NULL or "" (\n and \t have no effect) */
 		char const * aDefaultInput ) /* "" , if NULL it's a passwordBox */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_InputBox(aTitle, aMessage, aDefaultInput);
+#endif
 		static char lBuff[MAX_PATH_OR_CMD] = "";
 		char * lEOF;
 
@@ -3177,6 +3186,9 @@ char * tinyfd_saveFileDialog(
 		char const * const * aFilterPatterns , /* NULL or {"*.jpg","*.png"} */
 		char const * aSingleFilterDescription ) /* NULL or "image files" */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_SaveFile(aTitle, aDefaultPathAndOrFile, aNumOfFilterPatterns, aFilterPatterns, aSingleFilterDescription);
+#endif
 		static char lBuff[MAX_PATH_OR_CMD] ;
 		char lString[MAX_PATH_OR_CMD] ;
 		char * p ;
@@ -3248,6 +3260,9 @@ char * tinyfd_openFileDialog(
 		char const * aSingleFilterDescription, /* NULL or "image files" */
 	int aAllowMultipleSelects ) /* 0 or 1 */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_OpenFile(aTitle, aDefaultPathAndOrFile, aNumOfFilterPatterns, aFilterPatterns, aSingleFilterDescription, aAllowMultipleSelects);
+#endif
 	static char lBuff[MAX_PATH_OR_CMD];
 	char lString[MAX_PATH_OR_CMD];
 		char * p;
@@ -3309,6 +3324,9 @@ char * tinyfd_selectFolderDialog(
 		char const * aTitle , /* NULL or "" */
 		char const * aDefaultPath ) /* NULL or "" */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_SelectFolder(aTitle, aDefaultPath);
+#endif
 		static char lBuff[MAX_PATH_OR_CMD];
 		char * p;
 		char * lPointerInputBox;
@@ -3437,6 +3455,9 @@ int tinyfd_notifyPopup(
 	char const * aIconType) /* "info" "warning" "error" */
 		/* return has only meaning for tinyfd_query */
 {
+#if defined(__ANDROID__)
+    return DBX_Android_TinyFd_NotifyPopup(aTitle, aMessage, aIconType);
+#endif
 	return tinyfd_messageBox(aTitle, aMessage, NULL, aIconType, 0);
 }
 
@@ -3447,6 +3468,9 @@ int tinyfd_messageBox(
 	char const * aIconType , /* "info" "warning" "error" "question" */
 	int aDefaultButton ) /* 0 for cancel/no , 1 for ok/yes , 2 for no in yesnocancel */
 {
+#if defined(__ANDROID__)
+    return DBX_Android_TinyFd_MessageBox(aTitle, aMessage, aDialogType, aIconType, aDefaultButton);
+#endif
 	
 // TODO aDefaultButton cf Windows implementation
 	ULONG style = MB_NOICON;
@@ -3545,6 +3569,9 @@ char * tinyfd_inputBox(
 	char const * aDefaultInput )  /* NULL = passwordBox, "" = inputbox */
 		/* returns NULL on cancel */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_InputBox(aTitle, aMessage, aDefaultInput);
+#endif
 	char const *data[3] = { aTitle, aMessage, aDefaultInput };
 	ULONG result = WinDlgBox(HWND_DESKTOP, WinQueryActiveWindow(HWND_DESKTOP), InputBox_Callback, NULLHANDLE, 100, &data);
 	if (result != DID_ERROR)
@@ -3601,6 +3628,9 @@ char * tinyfd_saveFileDialog(
 	char const * aSingleFilterDescription ) /* NULL or "text files" */
 		/* returns NULL on cancel */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_SaveFile(aTitle, aDefaultPathAndOrFile, aNumOfFilterPatterns, aFilterPatterns, aSingleFilterDescription);
+#endif
 	FILEDLG filedlg;
 	HWND hwndDlg;
 	
@@ -3625,6 +3655,9 @@ char * tinyfd_openFileDialog(
 		/* in case of multiple files, the separator is | */
 		/* returns NULL on cancel */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_OpenFile(aTitle, aDefaultPathAndOrFile, aNumOfFilterPatterns, aFilterPatterns, aSingleFilterDescription, aAllowMultipleSelects);
+#endif
 	FILEDLG filedlg;
 	HWND hwndDlg;
 	
@@ -3673,6 +3706,9 @@ char * tinyfd_selectFolderDialog(
 	char const * aDefaultPath) /* NULL or "" */
 		/* returns NULL on cancel */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_SelectFolder(aTitle, aDefaultPath);
+#endif
 	FILEDLG filedlg;
 	HWND hwndDlg;
 	
@@ -3727,6 +3763,24 @@ char * tinyfd_colorChooser(
 
 
 #else /* unix */
+
+/* ---- Android: tinyfd is served by native Android choosers (android_video.cpp / DbxPicker) ---- */
+#if defined(__ANDROID__)
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern const char *DBX_Android_TinyFd_OpenFile(const char *, const char *, int, const char * const *, const char *, int);
+extern const char *DBX_Android_TinyFd_SaveFile(const char *, const char *, int, const char * const *, const char *);
+extern const char *DBX_Android_TinyFd_SelectFolder(const char *, const char *);
+extern int DBX_Android_TinyFd_MessageBox(const char *, const char *, const char *, const char *, int);
+extern const char *DBX_Android_TinyFd_InputBox(const char *, const char *, const char *);
+extern int DBX_Android_TinyFd_NotifyPopup(const char *, const char *, const char *);
+#ifdef __cplusplus
+}
+#endif
+#endif
+
+
 
 static char gPython2Name[16];
 static char gPython3Name[16];
@@ -4806,6 +4860,9 @@ int tinyfd_messageBox(
 		char const * aIconType , /* "info" "warning" "error" "question" */
 		int aDefaultButton ) /* 0 for cancel/no , 1 for ok/yes , 2 for no in yesnocancel */
 {
+#if defined(__ANDROID__)
+    return DBX_Android_TinyFd_MessageBox(aTitle, aMessage, aDialogType, aIconType, aDefaultButton);
+#endif
 		char lBuff[MAX_PATH_OR_CMD] ;
 		char * lDialogString = NULL ;
 		char * lpDialogString;
@@ -5793,6 +5850,9 @@ int tinyfd_notifyPopup(
 		char const * aMessage , /* NULL or ""  may contain \n and \t */
 		char const * aIconType ) /* "info" "warning" "error" */
 {
+#if defined(__ANDROID__)
+    return DBX_Android_TinyFd_NotifyPopup(aTitle, aMessage, aIconType);
+#endif
 		char lBuff[MAX_PATH_OR_CMD];
 		char * lDialogString = NULL ;
 		char * lpDialogString ;
@@ -6019,6 +6079,9 @@ char * tinyfd_inputBox(
 		char const * aMessage , /* NULL or "" (\n and \t have no effect) */
 		char const * aDefaultInput ) /* "" , if NULL it's a passwordBox */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_InputBox(aTitle, aMessage, aDefaultInput);
+#endif
 		static char lBuff[MAX_PATH_OR_CMD];
 		char * lDialogString = NULL;
 		char * lpDialogString;
@@ -6606,6 +6669,9 @@ char * tinyfd_saveFileDialog(
         char const * const * aFilterPatterns , /* NULL or {"*.txt","*.doc"} */
         char const * aSingleFilterDescription ) /* NULL or "text files" */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_SaveFile(aTitle, aDefaultPathAndOrFile, aNumOfFilterPatterns, aFilterPatterns, aSingleFilterDescription);
+#endif
 		static char lBuff[MAX_PATH_OR_CMD] ;
 		static char lLastDirectory[MAX_PATH_OR_CMD] = "$PWD" ;
 
@@ -7063,6 +7129,9 @@ char * tinyfd_openFileDialog(
 	char const * aSingleFilterDescription , /* NULL or "image files" */
 	int aAllowMultipleSelects ) /* 0 or 1 */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_OpenFile(aTitle, aDefaultPathAndOrFile, aNumOfFilterPatterns, aFilterPatterns, aSingleFilterDescription, aAllowMultipleSelects);
+#endif
     static char * lBuff = NULL;
     static char lLastDirectory[MAX_PATH_OR_CMD] = "$PWD" ;
 
@@ -7633,6 +7702,9 @@ char * tinyfd_selectFolderDialog(
     char const * aTitle , /* "" */
     char const * aDefaultPath ) /* "" */
 {
+#if defined(__ANDROID__)
+    return (char *)DBX_Android_TinyFd_SelectFolder(aTitle, aDefaultPath);
+#endif
     static char lBuff[MAX_PATH_OR_CMD] ;
     static char lLastDirectory[MAX_PATH_OR_CMD] = "$PWD" ;
 

@@ -81,6 +81,15 @@ static void Android_DeleteDevice(SDL_VideoDevice *device)
     SDL_free(device);
 }
 
+static void Android_GL_GetDrawableSize(_THIS, SDL_Window *window, int *w, int *h)
+{
+    (void)_this;
+    (void)window;
+    /* DOSBox-X Android port: always report the real surface size, not window->w/h */
+    if (w) *w = Android_SurfaceWidth;
+    if (h) *h = Android_SurfaceHeight;
+}
+
 static SDL_VideoDevice *Android_CreateDevice(void)
 {
     SDL_VideoDevice *device;
@@ -120,6 +129,7 @@ static SDL_VideoDevice *Android_CreateDevice(void)
     device->SetWindowFullscreen = Android_SetWindowFullscreen;
     device->MinimizeWindow = Android_MinimizeWindow;
     device->SetWindowResizable = Android_SetWindowResizable;
+    device->GL_GetDrawableSize = Android_GL_GetDrawableSize;
     device->DestroyWindow = Android_DestroyWindow;
     device->GetWindowWMInfo = Android_GetWindowWMInfo;
 

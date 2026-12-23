@@ -7748,6 +7748,13 @@ class IMGMOUNT : public Program {
 			bool readonly = wpcolon&&strlen(fileName)>1&&fileName[0]==':';
 			const char* fname=readonly?fileName+1:fileName;
 			FILE *newDisk = file==NULL?fopen_lock(fname, readonly||roflag?"rb":"rb+", roflag):file;
+#if defined(__ANDROID__)
+			if (!newDisk && file == NULL && !(readonly || roflag)) {
+				/* Android shared storage: "rb+" is not permitted, fall back to read-only */
+				roflag = true;
+				newDisk = fopen_lock(fname, "rb", roflag);
+			}
+#endif
 			if (!newDisk) {
 				if (!qmount) WriteOut(MSG_Get("PROGRAM_IMGMOUNT_OPEN_ERROR"), fname);
 				return NULL;

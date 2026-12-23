@@ -1518,6 +1518,15 @@ fatDrive::fatDrive(const char* sysFilename, uint32_t bytesector, uint32_t cylsec
 	readonly = wpcolon && strlen(sysFilename) > 1 && sysFilename[0] == ':';
 	const char *fname = readonly ? sysFilename + 1 : sysFilename;
 	FILE *diskfile = fopen_lock(fname, readonly || roflag ? "rb" : "rb+", readonly);
+#if defined(__ANDROID__)
+	if (!diskfile && !(readonly || roflag)) {
+		/* Android shared storage: an app may read files there but cannot open them "rb+".
+		 * Fall back to read-only instead of failing the mount (IMGMOUNT from /sdcard). */
+		bool ro2 = true;
+		diskfile = fopen_lock(fname, "rb", ro2);
+		if (diskfile) readonly = true;
+	}
+#endif
 	if (!diskfile) {created_successfully = false;return;}
 
 	opts.bytesector = bytesector;

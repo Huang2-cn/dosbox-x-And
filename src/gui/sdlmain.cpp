@@ -399,7 +399,7 @@ int FileDirExistCP(const char *name), FileDirExistUTF8(std::string &localname, c
 bool CodePageHostToGuestUTF16(char *d/*CROSS_LEN*/,const uint16_t *s/*CROSS_LEN*/);
 bool RestrictDOSBoxXMenu=false;
 
-#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX)) && defined(C_SDL2)
+#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX) || defined(__ANDROID__)) && defined(C_SDL2)
 static std::string ime_text = "";
 extern bool CodePageHostToGuestUTF8(char *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
 extern bool IME_GetEnable();
@@ -1628,6 +1628,295 @@ void PauseWithInterrupts_mapper_shortcut(bool pressed) {
     mainMenu.get_item("mapper_pauseints").check(pausewithinterrupts_enable).refresh_item(mainMenu);
 }
 
+/* ==================== Android: mainMenu bridge (settings page) ==================== */
+#if defined(__ANDROID__)
+#include <jni.h>
+#include <mutex>
+#include <condition_variable>
+#include <chrono>
+
+#define DBX_ANDROID_UE_MENU_CMD      0x0DB0
+#define DBX_ANDROID_UE_MENU_SNAPSHOT 0x0DB1
+#define DBX_ANDROID_UE_SAVE_CONFIG   0x0DB2
+#define DBX_ANDROID_UE_SET_CYCLES     0x0DB3
+#define DBX_ANDROID_UE_MOUSE_MOVE     0x0DB5
+#define DBX_ANDROID_UE_MOUSE_BUTTON   0x0DB6
+#define DBX_ANDROID_UE_MOUSE_WHEEL    0x0DB7
+
+static std::mutex              dbx_menu_snap_mtx;
+static std::condition_variable dbx_menu_snap_cv;
+static bool                    dbx_menu_snap_ready = false;
+static std::string             dbx_menu_snap_result;
+
+static void dbx_menu_snap_escape(std::string &out, const std::string &s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '|') out += '/';
+        else if (c >= 0x20) out += (char)c;   /* drop control chars (accelerator marks etc.) */
+    }
+}
+
+static void dbx_menu_snap_item(std::string &out, DOSBoxMenu::item &it, int depth) {
+    char head[128];
+    snprintf(head, sizeof(head), "%d|%d|%d|%d|%d|", depth, (int)it.get_type(),
+             it.is_checked() ? 1 : 0, it.is_enabled() ? 1 : 0, it.is_hidden() ? 1 : 0);
+    out += head;
+    dbx_menu_snap_escape(out, it.get_name()); out += '|';
+    dbx_menu_snap_escape(out, it.get_text()); out += '|';
+    dbx_menu_snap_escape(out, it.get_shortcut_text()); out += '\n';
+    if (it.get_type() == DOSBoxMenu::submenu_type_id) {
+        const std::vector<DOSBoxMenu::item_handle_t> &kids = it.display_list.get_disp_list();
+        for (size_t i = 0; i < kids.size(); i++) {
+            DOSBoxMenu::item_handle_t h = kids[i];
+            if (h == DOSBoxMenu::unassigned_item_handle) continue;
+            dbx_menu_snap_item(out, mainMenu.get_item(h), depth + 1);
+        }
+    }
+}
+
+static void DBX_Android_FillMenuSnapshot(void) {
+    std::string out;
+    const std::vector<DOSBoxMenu::item_handle_t> &tops = mainMenu.display_list.get_disp_list();
+    for (size_t i = 0; i < tops.size(); i++) {
+        DOSBoxMenu::item_handle_t h = tops[i];
+        if (h == DOSBoxMenu::unassigned_item_handle) continue;
+        dbx_menu_snap_item(out, mainMenu.get_item(h), 0);
+    }
+    std::lock_guard<std::mutex> lk(dbx_menu_snap_mtx);
+    dbx_menu_snap_result.swap(out);
+    dbx_menu_snap_ready = true;
+    dbx_menu_snap_cv.notify_all();
+}
+
+static void DBX_Android_SaveConfigNow(void) {
+    if (control == NULL) return;
+    /* Sync the runtime CPU speed (speed up/down, increment/decrement cycles, auto adjust)
+     * into [cpu] cycles so that saving now also captures manually adjusted values. */
+    {
+        Section *sec = control->GetSection("cpu");
+        if (sec != NULL) {
+            char buf[64];
+            if (CPU_CycleAutoAdjust) snprintf(buf, sizeof(buf), "cycles=auto");
+            else snprintf(buf, sizeof(buf), "cycles=%lu", (unsigned long)CPU_CycleMax);
+            sec->HandleInputline(buf);
+        }
+    }
+    std::string f;
+    if (!control->configfiles.empty()) f = control->configfiles[0];
+    if (f.empty()) f = "dosbox-x.conf";
+    bool ok = control->PrintConfig(f.c_str());
+    LOG_MSG("[android] save config to %s: %s", f.c_str(), ok ? "OK" : "FAILED");
+}
+
+static void HandleMouseWheel(bool normal, int amount);
+static int dbx_mouse_x = -1, dbx_mouse_y = -1;
+static Uint8 dbx_mouse_state = 0;
+
+static void DBX_Android_HandleUserEvent(SDL_Event &ev) {
+    if (ev.user.code == DBX_ANDROID_UE_MENU_CMD) {
+        char *mid = (char *)ev.user.data1;
+        if (mid) {
+            if (mainMenu.item_exists(mid)) {
+                DOSBoxMenu::item &mitem = mainMenu.get_item(mid);
+                if (mitem.get_type() == DOSBoxMenu::item_type_id && mitem.is_enabled() && !mitem.is_hidden())
+                    mainMenu.dispatchItemCommand(mitem);
+            }
+            free(mid);
+        }
+    } else if (ev.user.code == DBX_ANDROID_UE_MENU_SNAPSHOT) {
+        DBX_Android_FillMenuSnapshot();
+    } else if (ev.user.code == DBX_ANDROID_UE_SAVE_CONFIG) {
+        DBX_Android_SaveConfigNow();
+    } else if (ev.user.code == DBX_ANDROID_UE_SET_CYCLES) {
+        char *val = (char *)ev.user.data1;
+        if (val) {
+            Section *sec = control ? control->GetSection("cpu") : NULL;
+            if (sec != NULL) {
+                std::string line = "cycles=";
+                line += val;
+                sec->HandleInputline(line);
+                LOG_MSG("[android] set cycles: %s", line.c_str());
+            }
+            free(val);
+        }
+    } else if (ev.user.code == DBX_ANDROID_UE_MOUSE_MOVE) {
+        int dx = (int)(intptr_t)ev.user.data1, dy = (int)(intptr_t)ev.user.data2;
+        /* v0.20: DOS games (Wolf3D etc.) read RELATIVE mickeys (INT 33h AX=0Bh), and
+         * DOSBox-X only accumulates those while the mouse is captured (sdl.mouse.locked);
+         * with autolock=false nothing ever captures -> mickeys stay 0. So the first
+         * synthetic motion from the Android mouse pad captures the mouse, exactly like
+         * the first click inside the DOSBox window does on a desktop. */
+        if (!sdl.mouse.locked) GFX_CaptureMouse(true);
+        int ww = (int)currentWindowWidth, wh = (int)currentWindowHeight;
+        if (ww < 2) ww = 640;
+        if (wh < 2) wh = 480;
+        if (dbx_mouse_x < 0 || dbx_mouse_y < 0) { dbx_mouse_x = ww / 2; dbx_mouse_y = wh / 2; }
+        dbx_mouse_x += dx; dbx_mouse_y += dy;
+        if (dbx_mouse_x < 0) dbx_mouse_x = 0;
+        if (dbx_mouse_x > ww - 1) dbx_mouse_x = ww - 1;
+        if (dbx_mouse_y < 0) dbx_mouse_y = 0;
+        if (dbx_mouse_y > wh - 1) dbx_mouse_y = wh - 1;
+        SDL_MouseMotionEvent me; memset(&me, 0, sizeof(me));
+        me.type = SDL_MOUSEMOTION; me.timestamp = SDL_GetTicks(); me.which = 0; me.state = dbx_mouse_state;
+        me.x = dbx_mouse_x; me.y = dbx_mouse_y; me.xrel = dx; me.yrel = dy;
+        HandleMouseMotion(&me);
+    } else if (ev.user.code == DBX_ANDROID_UE_MOUSE_BUTTON) {
+        int down = (int)(intptr_t)ev.user.data1;
+        int btn = (int)(intptr_t)ev.user.data2;   /* 0 left, 1 right, 2 middle */
+        int ww = (int)currentWindowWidth, wh = (int)currentWindowHeight;
+        if (ww < 2) ww = 640;
+        if (wh < 2) wh = 480;
+        if (dbx_mouse_x < 0 || dbx_mouse_y < 0) { dbx_mouse_x = ww / 2; dbx_mouse_y = wh / 2; }
+        SDL_MouseButtonEvent be; memset(&be, 0, sizeof(be));
+        be.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+        be.timestamp = SDL_GetTicks(); be.which = 0;
+        be.button = (btn == 1) ? SDL_BUTTON_RIGHT : ((btn == 2) ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT);
+        be.state = down ? SDL_PRESSED : SDL_RELEASED; be.clicks = 1;
+        be.x = dbx_mouse_x; be.y = dbx_mouse_y;
+        SDL_MouseMotionEvent me; memset(&me, 0, sizeof(me));
+        me.type = SDL_MOUSEMOTION; me.which = 0; me.x = dbx_mouse_x; me.y = dbx_mouse_y; me.state = dbx_mouse_state;
+        if (btn == 0) { if (down) dbx_mouse_state |= SDL_BUTTON_LMASK; else dbx_mouse_state &= ~SDL_BUTTON_LMASK; }
+        else if (btn == 1) { if (down) dbx_mouse_state |= SDL_BUTTON_RMASK; else dbx_mouse_state &= ~SDL_BUTTON_RMASK; }
+        else { if (down) dbx_mouse_state |= SDL_BUTTON_MMASK; else dbx_mouse_state &= ~SDL_BUTTON_MMASK; }
+        HandleMouseButton(&be, &me);
+    } else if (ev.user.code == DBX_ANDROID_UE_MOUSE_WHEEL) {
+        int amount = (int)(intptr_t)ev.user.data1;
+        if (amount != 0) HandleMouseWheel(true, amount);
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_libsdl_app_DbxActivity_nativeMenuSnapshot(JNIEnv *env, jclass cls) {
+    (void)cls;
+    std::unique_lock<std::mutex> lk(dbx_menu_snap_mtx);
+    dbx_menu_snap_ready = false;
+    lk.unlock();
+    SDL_Event ev; SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    ev.user.code = DBX_ANDROID_UE_MENU_SNAPSHOT;
+    SDL_PushEvent(&ev);
+    lk.lock();
+    dbx_menu_snap_cv.wait_for(lk, std::chrono::milliseconds(800), [] { return dbx_menu_snap_ready; });
+    std::string out = dbx_menu_snap_result;
+    lk.unlock();
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_org_libsdl_app_DbxActivity_nativeMenuTrigger(JNIEnv *env, jclass cls, jstring jid) {
+    (void)cls;
+    if (!jid) return JNI_FALSE;
+    const char *id = env->GetStringUTFChars(jid, NULL);
+    if (!id) return JNI_FALSE;
+    jboolean ok = JNI_FALSE;
+    if (mainMenu.item_exists(id)) {
+        DOSBoxMenu::item &it = mainMenu.get_item(id);
+        if (it.get_type() == DOSBoxMenu::item_type_id && it.is_enabled() && !it.is_hidden()) {
+            char *copy = (char *)malloc(strlen(id) + 1);
+            if (copy) {
+                strcpy(copy, id);
+                SDL_Event ev; SDL_zero(ev);
+                ev.type = SDL_USEREVENT;
+                ev.user.code = DBX_ANDROID_UE_MENU_CMD;
+                ev.user.data1 = copy;
+                if (SDL_PushEvent(&ev) > 0) ok = JNI_TRUE; else free(copy);
+            }
+        }
+    }
+    env->ReleaseStringUTFChars(jid, id);
+    return ok;
+}
+#endif
+extern "C" JNIEXPORT jboolean JNICALL Java_org_libsdl_app_DbxActivity_nativeSaveConfig(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    SDL_Event ev; SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    ev.user.code = DBX_ANDROID_UE_SAVE_CONFIG;
+    SDL_PushEvent(&ev);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_libsdl_app_DbxActivity_nativeCpuSpeed(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char buf[64];
+    if (CPU_CycleAutoAdjust) snprintf(buf, sizeof(buf), "auto");
+    else snprintf(buf, sizeof(buf), "%lu", (unsigned long)CPU_CycleMax);
+    return env->NewStringUTF(buf);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_libsdl_app_DbxActivity_nativeSetCpuCycles(JNIEnv *env, jclass cls, jstring jvalue) {
+    (void)cls;
+    if (jvalue == NULL) return;
+    const char *v = env->GetStringUTFChars(jvalue, NULL);
+    if (v == NULL) return;
+    char *copy = (char *)malloc(strlen(v) + 1);
+    if (copy) strcpy(copy, v);
+    env->ReleaseStringUTFChars(jvalue, v);
+    if (copy) {
+        SDL_Event ev; SDL_zero(ev);
+        ev.type = SDL_USEREVENT;
+        ev.user.code = DBX_ANDROID_UE_SET_CYCLES;
+        ev.user.data1 = copy;
+        if (SDL_PushEvent(&ev) <= 0) free(copy);
+    }
+}
+
+/* ---- v0.17: Android settings page helpers --------------------------------------------- */
+std::string GetAboutMsg(uint8_t* len);
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_libsdl_app_DbxActivity_nativeAboutText(JNIEnv *env, jclass cls) {
+    (void)cls;
+    std::string amsg = GetAboutMsg(NULL);
+    while (!amsg.empty() && (amsg[amsg.size() - 1] == '\n' || amsg[amsg.size() - 1] == '\r'))
+        amsg.erase(amsg.size() - 1);
+    return env->NewStringUTF(amsg.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_libsdl_app_DbxActivity_nativeConfigPath(JNIEnv *env, jclass cls) {
+    (void)cls;
+    std::string f;
+    if (control != NULL && !control->configfiles.empty()) f = control->configfiles[0];
+    return env->NewStringUTF(f.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_libsdl_app_DbxActivity_nativeMouseMove(JNIEnv *env, jclass cls, jint dx, jint dy) {
+    (void)env; (void)cls;
+    SDL_Event ev; SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    ev.user.code = DBX_ANDROID_UE_MOUSE_MOVE;
+    ev.user.data1 = (void *)(intptr_t)dx;
+    ev.user.data2 = (void *)(intptr_t)dy;
+    SDL_PushEvent(&ev);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_libsdl_app_DbxActivity_nativeMouseButton(JNIEnv *env, jclass cls, jboolean down) {
+    (void)env; (void)cls;
+    SDL_Event ev; SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    ev.user.code = DBX_ANDROID_UE_MOUSE_BUTTON;
+    ev.user.data1 = (void *)(intptr_t)(down ? 1 : 0);
+    SDL_PushEvent(&ev);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_libsdl_app_DbxActivity_nativeMouseButton2(JNIEnv *env, jclass cls, jint button, jboolean down) {
+    (void)env; (void)cls;
+    SDL_Event ev; SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    ev.user.code = DBX_ANDROID_UE_MOUSE_BUTTON;
+    ev.user.data1 = (void *)(intptr_t)(down ? 1 : 0);
+    ev.user.data2 = (void *)(intptr_t)button;
+    SDL_PushEvent(&ev);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_libsdl_app_DbxActivity_nativeMouseWheel(JNIEnv *env, jclass cls, jint delta) {
+    (void)env; (void)cls;
+    SDL_Event ev; SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    ev.user.code = DBX_ANDROID_UE_MOUSE_WHEEL;
+    ev.user.data1 = (void *)(intptr_t)delta;
+    SDL_PushEvent(&ev);
+}
+
+/* ======================== end Android mainMenu bridge ========================== */
+
 void PauseDOSBoxLoop(Bitu /*unused*/) {
     bool paused = true;
     SDL_Event event;
@@ -1699,6 +1988,11 @@ void PauseDOSBoxLoop(Bitu /*unused*/) {
         }
 #endif
         switch (event.type) {
+#if defined(__ANDROID__)
+            case SDL_USEREVENT:
+                DBX_Android_HandleUserEvent(event);
+                break;
+#endif
 
             case SDL_QUIT: KillSwitch(true); break;
             case SDL_KEYDOWN:   // Must use Pause/Break or escape Key to resume.
@@ -1874,7 +2168,7 @@ SDL_Window* GFX_SetSDLWindowMode(uint16_t width, uint16_t height, SCREEN_TYPES s
                                       SDL_WINDOWPOS_UNDEFINED_DISPLAY(sdl.displayNumber?sdl.displayNumber-1:0),
                                       width, height,
                                       (GFX_IsFullscreen() ? (sdl.desktop.full.display_res ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_FULLSCREEN) : 0)
-                                      | ((screenType == SCREEN_OPENGL) ? SDL_WINDOW_OPENGL : 0) | (maximize && !TTF_using()? SDL_WINDOW_MAXIMIZED : 0)
+                                      | ((screenType == SCREEN_OPENGL || DBX_ANDROID_FORCE_OPENGL) ? SDL_WINDOW_OPENGL : 0) | (maximize && !TTF_using()? SDL_WINDOW_MAXIMIZED : 0)
                                       | SDL_WINDOW_SHOWN | (SDL2_resize_enable ? SDL_WINDOW_RESIZABLE : 0)
                                       | (dpi_aware_enable ? SDL_WINDOW_ALLOW_HIGHDPI : 0));
         if (sdl.window) {
@@ -3519,7 +3813,7 @@ void GFX_Stop() {
     sdl.active=false;
 }
 
-#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
+#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX) || defined(__ANDROID__)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
 static uint8_t im_x, im_y;
 #endif
 
@@ -4569,6 +4863,15 @@ bool GFX_MustActOnResize() {
 
 #if defined(C_SDL2)
 void GFX_HandleVideoResize(int width, int height) {
+
+#if defined(__ANDROID__)
+    /* Android port: the native surface size changes behind our back (rotation, split-screen,
+     * resume from background). DOSBox-X keeps its fixed window layout; android_video.cpp
+     * stretches the surface to the real drawable size. Reacting here would shrink the
+     * emulated picture back to native pixels inside a bigger surface. */
+    (void)width; (void)height;
+    return;
+#endif
 
     /* don't act if 3Dfx OpenGL emulation is active */
     if (Voodoo_OGL_Active()) {
@@ -5699,7 +6002,7 @@ bool sdl_wait_on_error() {
     return sdl.wait_on_error;
 }
 
-#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
+#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX) || defined(__ANDROID__)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
 static uint32_t last_ticks;
 void SetIMPosition() {
 	uint8_t x, y;
@@ -5976,7 +6279,7 @@ void GFX_Events() {
     if (sdl.desktop.type == SCREEN_GAMELINK) OUTPUT_GAMELINK_InputEvent();
 #endif
 
-#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
+#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX) || defined(__ANDROID__)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
    if(IS_PC98_ARCH) {
        static uint32_t poll98_delay = 0;
        uint32_t time = GetTicks();
@@ -6085,6 +6388,11 @@ void GFX_Events() {
                 default:
                     break;
             }
+            break;
+#endif
+#if defined(__ANDROID__)
+        case SDL_USEREVENT:
+            DBX_Android_HandleUserEvent(event);
             break;
 #endif
         case SDL_WINDOWEVENT:
@@ -6310,7 +6618,7 @@ void GFX_Events() {
 			} else
                 HandleMouseWheel(event.wheel.direction == SDL_MOUSEWHEEL_NORMAL, event.wheel.y);
 			break;
-#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
+#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX) || defined(__ANDROID__)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
         case SDL_TEXTEDITING:
             if (sdl.desktop.type == SCREEN_GAMELINK) break;
             ime_text = event.edit.text;
@@ -6319,7 +6627,16 @@ void GFX_Events() {
             if (sdl.desktop.type == SCREEN_GAMELINK) break;
             {
                 int len = strlen(event.text.text);
+#if defined(__ANDROID__)
+                /* Android soft keyboard: ASCII text also arrives as synthetic scancode key
+                 * events (handled by the SDL_KEYDOWN path), so only take SDL_TEXTINPUT here
+                 * when it carries non-ASCII (multi-byte UTF-8) text -- avoids double input. */
+                bool ime_take = false;
+                for (int i = 0; i < len; i++) { if (((unsigned char)event.text.text[i]) >= 0x80) { ime_take = true; break; } }
+                if (ime_take) {
+#else
                 if(ime_text == event.text.text || len > 1) {
+#endif
                     uint8_t* buff;
                     if((buff = (uint8_t *)malloc(len * 2)) != NULL) {
                         if(CodePageHostToGuestUTF8((char *)buff, event.text.text)) {
@@ -6423,7 +6740,7 @@ void GFX_Events() {
         }
     }
 #endif
-#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
+#if (defined(WIN32) && !defined(HX_DOS) || defined(LINUX) && C_X11 || defined(MACOSX) || defined(__ANDROID__)) && (defined(C_SDL2) || defined(SDL_DOSBOX_X_SPECIAL))
    if(IS_PC98_ARCH) {
        static uint32_t poll98_delay = 0;
        uint32_t time = GetTicks();
@@ -8505,7 +8822,7 @@ void DISP2_Init(uint8_t color), DISP2_Shut();
 //extern void UI_Init(void);
 void grGlideShutdown(void);
 int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
-#if (defined __i386__ || defined __x86_64__) && (!defined IS_OLDMACOS && (defined BSD || defined LINUX))
+#if (defined __i386__ || defined __x86_64__) && (!defined IS_OLDMACOS && (defined BSD || defined LINUX)) && !defined(__ANDROID__)
     dropPrivilegesTemp();
 #endif
     CommandLine com_line(argc,argv);
@@ -9586,7 +9903,7 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         else {
             const char* env_driver = getenv("SDL_VIDEODRIVER");
             if(!env_driver || !*env_driver) {
-#if defined(LINUX)
+#if defined(LINUX) && !defined(__ANDROID__)
                 static char default_sdl_videodriver[] = "SDL_VIDEODRIVER=x11";
                 putenv(default_sdl_videodriver); // default to x11 (xwayland) on Linux
 #elif defined(WIN32)
